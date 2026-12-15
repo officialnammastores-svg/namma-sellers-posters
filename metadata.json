@@ -1,0 +1,6 @@
+{
+  "name": "Namma Stores — Seller QR & Poster Management",
+  "description": "Internal B2B operations console for Namma Stores seller onboarding, permanent QR code management, scan attribution analytics, and bilingual English/Kannada poster studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

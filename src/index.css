@@ -1,0 +1,39 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-kannada: "Noto Sans Kannada", "Plus Jakarta Sans", sans-serif;
+
+  --color-ivory: #FAF8F3;
+  --color-surface-warm: #F3F0E8;
+  --color-border-warm: #E5E0D5;
+  --color-forest: #143D2B;
+  --color-forest-hover: #0F3021;
+  --color-forest-muted: #245740;
+  --color-ink: #17211C;
+  --color-ink-secondary: #4D5B54;
+  --color-ink-muted: #717F78;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-ivory);
+    color: var(--color-ink);
+  }
+
+  button,
+  [role="button"],
+  a {
+    cursor: pointer;
+  }
+
+  .font-kannada {
+    font-family: var(--font-kannada);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
