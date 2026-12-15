@@ -1,15 +1,9 @@
+import { ClientApiError } from './apiError';
+import { buildDevPreviewAnalyticsCsv, handleDevPreviewRequest } from './devPreviewAdapter';
+import { isDevPreviewActive, type DevPreviewEnvLike } from './devPreviewGuard';
 import { supabaseClient } from './supabase';
 
-export class ClientApiError extends Error {
-  status: number;
-  code: string;
-
-  constructor(status: number, code: string, message: string) {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
-}
+export { ClientApiError };
 
 async function getAccessToken(): Promise<string | null> {
   if (!supabaseClient) return null;
@@ -24,8 +18,13 @@ export async function apiRequest<T>(
     body?: unknown;
     formData?: FormData;
     requireAuth?: boolean;
+    envOverride?: DevPreviewEnvLike;
   } = {}
 ): Promise<T> {
+  if (isDevPreviewActive(options.envOverride)) {
+    return handleDevPreviewRequest<T>(path, options);
+  }
+
   const headers = new Headers();
   if (options.requireAuth !== false) {
     const token = await getAccessToken();
@@ -76,6 +75,19 @@ export async function apiRequest<T>(
 }
 
 export async function downloadAuthenticatedBlob(path: string, fallbackFileName: string): Promise<void> {
+  if (isDevPreviewActive()) {
+    const blob = buildDevPreviewAnalyticsCsv();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fallbackFileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return;
+  }
+
   const token = await getAccessToken();
   const headers = new Headers();
   if (token) headers.set('Authorization', `Bearer ${token}`);

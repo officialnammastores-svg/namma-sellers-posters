@@ -6,6 +6,7 @@ import { EmptyState, ErrorState, LoadingState } from '../components/ui/States';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { useToast } from '../components/ui/Toast';
 import { apiRequest, downloadAuthenticatedBlob, formatDateTime } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import type { AnalyticsSummary, Seller } from '../types/domain';
 
 interface UniqueScanLedgerRow {
@@ -27,6 +28,7 @@ interface AnalyticsResponse {
 }
 
 export function AnalyticsPage() {
+  const { isDevPreview } = useAuth();
   const { pushToast } = useToast();
   const [sellers, setSellers] = useState<Seller[]>([]);
   const [sellerId, setSellerId] = useState('');
@@ -106,9 +108,16 @@ export function AnalyticsPage() {
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-[#17211C]">Analytics</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-semibold tracking-tight text-[#17211C]">Analytics</h1>
+            {isDevPreview && (
+              <StatusBadge label="Preview sample data (in-memory only)" tone="warning" />
+            )}
+          </div>
           <p className="mt-0.5 text-xs text-[#5B6862]">
-            Server-aggregated unique visitor deduplication, daily trends, and attribution ledger.
+            {isDevPreview
+              ? 'Simulated in-memory analytics for UI inspection only — not live Supabase scan records.'
+              : 'Server-aggregated unique visitor deduplication, daily trends, and attribution ledger.'}
           </p>
         </div>
 

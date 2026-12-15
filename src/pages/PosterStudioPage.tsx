@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   Download,
   FileCheck2,
   Mail,
@@ -531,6 +532,30 @@ export function PosterStudioPage() {
               </div>
               {rendering && <span className="text-xs text-[#717F78]">Rendering…</span>}
             </div>
+
+            {!rendering && selectedSeller && !usedMasterArtwork && (
+              <div
+                role="alert"
+                className="mb-4 flex items-start gap-2.5 rounded-lg border border-[#F0D59E] bg-[#FEF9EC] px-3.5 py-2.5 text-xs text-[#78350F]"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#B45309]" />
+                <div>
+                  <p className="font-semibold">
+                    Approved official master PNG not found — showing fallback layout
+                  </p>
+                  <p className="mt-0.5 leading-relaxed text-[#92400E]">
+                    Expected{' '}
+                    <span className="font-mono">
+                      {language === 'kn'
+                        ? 'public/assets/aistudio/namma_stores_kn_master_v2.png'
+                        : 'public/assets/aistudio/namma_stores_en_master_v2.png'}
+                    </span>{' '}
+                    or a published master uploaded in Settings &rarr; Master Posters. Do not treat
+                    this fallback as the official approved artwork.
+                  </p>
+                </div>
+              </div>
+            )}
 
             <div className="flex items-center justify-center rounded-lg bg-[#F3F0E8] p-4 sm:p-6">
               <canvas

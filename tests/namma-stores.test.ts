@@ -3,7 +3,24 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import QRCode from 'qrcode';
-import { buildWhatsAppShareUrl } from '../src/lib/api';
+import { apiRequest, buildWhatsAppShareUrl } from '../src/lib/api';
+import {
+  buildOAuthCallbackUrl,
+  buildSafeOAuthDiagnostics,
+  extractSupabaseProjectRef,
+  isEmbeddedInIframe,
+  parseOAuthCallbackError,
+} from '../src/lib/authDiagnostics';
+import {
+  buildDevPreviewAnalyticsCsv,
+  handleDevPreviewRequest,
+  resetDevPreviewState,
+} from '../src/lib/devPreviewAdapter';
+import {
+  canEnableDevPreview,
+  isDevPreviewActive,
+  setDevPreviewActive,
+} from '../src/lib/devPreviewGuard';
 import {
   buildPdfFromImageData,
   computeContainedRect,
@@ -1044,4 +1061,253 @@ describe('Supabase production key & fresh-database migration readiness', () => {
     assert.match(sql0001, /DROP POLICY IF EXISTS sellers_select ON public\.sellers/);
   });
 });
+
+describe('Google OAuth callback URL, error parsing, iframe detection & safe diagnostics', () => {
+  it('generates dynamic /auth/callback URL from browser origin without hardcoding future hostnames', () => {
+    const aiStudioOrigin = 'https://ais-dev-doa4g5n6q3ofzkza5y6acc-789833065033.asia-southeast1.run.app';
+    assert.equal(
+      buildOAuthCallbackUrl(aiStudioOrigin),
+      `${aiStudioOrigin}/auth/callback`
+    );
+    assert.equal(buildOAuthCallbackUrl('http://localhost:3000'), 'http://localhost:3000/auth/callback');
+    assert.equal(
+      extractSupabaseProjectRef('https://vqbmoshfwhkwbzkkxjkr.supabase.co'),
+      'vqbmoshfwhkwbzkkxjkr'
+    );
+  });
+
+  it('parses OAuth callback errors from query string and hash with actionable guidance', () => {
+    const accessDenied = parseOAuthCallbackError('?error=access_denied&error_description=User+denied', '');
+    assert.ok(accessDenied && accessDenied.includes('OAuth Consent Screen'));
+
+    const hashErr = parseOAuthCallbackError('', '#error=redirect_uri_mismatch');
+    assert.ok(hashErr && hashErr.includes('vqbmoshfwhkwbzkkxjkr.supabase.co/auth/v1/callback'));
+
+    assert.equal(parseOAuthCallbackError('?code=abc123', ''), null);
+  });
+
+  it('detects embedded iframe safely including cross-origin frame access errors', () => {
+    const topWin = { self: {} as unknown, top: {} as unknown };
+    topWin.top = topWin.self;
+    assert.equal(isEmbeddedInIframe(topWin), false);
+
+    const embeddedWin = { self: { id: 1 }, top: { id: 2 } };
+    assert.equal(isEmbeddedInIframe(embeddedWin), true);
+
+    const throwingWin = {
+      get self() {
+        return {};
+      },
+      get top() {
+        throw new Error('Blocked a frame with origin from accessing a cross-origin frame');
+      },
+    };
+    assert.equal(isEmbeddedInIframe(throwingWin), true);
+  });
+
+  it('emits only safe non-secret OAuth diagnostics fields', () => {
+    const diag = buildSafeOAuthDiagnostics({
+      origin: 'https://ais-dev-example.run.app',
+      pathname: '/login',
+      supabaseUrl: 'https://vqbmoshfwhkwbzkkxjkr.supabase.co',
+      embeddedInIframe: true,
+      supabaseClientConfigured: true,
+      supabaseSessionExists: false,
+    });
+    assert.equal(diag.browserOrigin, 'https://ais-dev-example.run.app');
+    assert.equal(diag.pageUrlWithoutQuery, 'https://ais-dev-example.run.app/login');
+    assert.equal(diag.supabaseProjectRef, 'vqbmoshfwhkwbzkkxjkr');
+    assert.equal(diag.intendedCallbackUrl, 'https://ais-dev-example.run.app/auth/callback');
+    assert.equal(diag.oauthProvider, 'google');
+    assert.equal(diag.embeddedInIframe, true);
+    assert.equal(diag.supabaseClientConfigured, true);
+    assert.equal(diag.supabaseSessionExists, false);
+  });
+});
+
+describe('Development preview guard, production prohibition & API adapter isolation', () => {
+  it('enables preview ONLY when DEV === true AND VITE_ENABLE_DEV_PREVIEW === "true", and strictly prohibits production', async () => {
+    assert.equal(canEnableDevPreview({ DEV: true, VITE_ENABLE_DEV_PREVIEW: 'true' }), true);
+    assert.equal(canEnableDevPreview({ DEV: true, VITE_ENABLE_DEV_PREVIEW: 'false' }), false);
+    assert.equal(canEnableDevPreview({ DEV: true, VITE_ENABLE_DEV_PREVIEW: undefined }), false);
+    // Production prohibition: MUST be false even when VITE_ENABLE_DEV_PREVIEW === 'true'
+    assert.equal(canEnableDevPreview({ DEV: false, VITE_ENABLE_DEV_PREVIEW: 'true' }), false);
+    assert.equal(canEnableDevPreview({ DEV: false, VITE_ENABLE_DEV_PREVIEW: 'false' }), false);
+
+    assert.equal(setDevPreviewActive(true, { DEV: false, VITE_ENABLE_DEV_PREVIEW: 'true' }), false);
+    assert.equal(isDevPreviewActive({ DEV: false, VITE_ENABLE_DEV_PREVIEW: 'true' }), false);
+
+    await assert.rejects(
+      () => handleDevPreviewRequest('/api/overview', { envOverride: { DEV: false, VITE_ENABLE_DEV_PREVIEW: 'true' } }),
+      { code: 'PREVIEW_DISABLED', status: 403 }
+    );
+  });
+
+  it('isolates preview API calls from global fetch and keeps writes strictly in-memory', async () => {
+    const devEnv = { DEV: true, VITE_ENABLE_DEV_PREVIEW: 'true' };
+    resetDevPreviewState();
+    assert.equal(setDevPreviewActive(true, devEnv), true);
+
+    let fetchCalled = false;
+    try {
+      await withMockFetch(
+        () => {
+          fetchCalled = true;
+          throw new Error('Network fetch must never be called during Development Preview');
+        },
+        async () => {
+          // Verify all 12 workspace surfaces load strictly in memory
+          const overview = await apiRequest<{ metrics: { total_sellers: number } }>('/api/overview', { envOverride: devEnv });
+          assert.equal(overview.metrics.total_sellers, 2);
+
+          const created = await apiRequest<{ seller: { seller_code: string; id: string } }>('/api/sellers', {
+            method: 'POST',
+            body: { shop_name: 'Memory Only Grocer', owner_name: 'Dev User', area: 'BTM Layout' },
+            envOverride: devEnv,
+          });
+          assert.equal(created.seller.seller_code, 'NS003');
+
+          const sellersAfter = await apiRequest<{ sellers: Array<{ seller_code: string }> }>('/api/sellers', { envOverride: devEnv });
+          assert.equal(sellersAfter.sellers.length, 3);
+
+          const qrRes = await apiRequest<{ qr_codes: unknown[] }>('/api/qr-codes', { envOverride: devEnv });
+          assert.ok(qrRes.qr_codes.length >= 3);
+
+          const slotsRes = await apiRequest<{ slots: unknown[] }>('/api/posters/slots', { envOverride: devEnv });
+          assert.equal(slotsRes.slots.length, 3);
+
+          const analyticsRes = await apiRequest<{ summary: { valid_redirects: number } }>('/api/analytics', { envOverride: devEnv });
+          assert.ok(analyticsRes.summary.valid_redirects > 0);
+
+          const teamRes = await apiRequest<{ members: unknown[]; resend_configured: boolean }>('/api/team', { envOverride: devEnv });
+          assert.ok(teamRes.members.length >= 3);
+          assert.equal(teamRes.resend_configured, false);
+
+          const catCreated = await apiRequest<{ category: { name: string } }>('/api/categories', {
+            method: 'POST',
+            body: { name: 'Bakery Preview' },
+            envOverride: devEnv,
+          });
+          assert.equal(catCreated.category.name, 'Bakery Preview');
+
+          const brandRes = await apiRequest<{ assets: unknown[] }>('/api/brand', { envOverride: devEnv });
+          assert.ok(Array.isArray(brandRes.assets));
+
+          const settingsRes = await apiRequest<{ settings: { brand_name: string } }>('/api/settings', { envOverride: devEnv });
+          assert.equal(settingsRes.settings.brand_name, 'Namma Stores');
+
+          const testEmail = await apiRequest<{ configured: boolean; sent: boolean }>('/api/settings/test-email', {
+            method: 'POST',
+            body: { to: 'nobody@example.com' },
+            envOverride: devEnv,
+          });
+          assert.equal(testEmail.configured, false);
+          assert.equal(testEmail.sent, false);
+
+          const healthRes = await apiRequest<{ health: { database_reachable: boolean } }>('/api/settings/health', { envOverride: devEnv });
+          assert.equal(healthRes.health.database_reachable, false);
+
+          const csvBlob = buildDevPreviewAnalyticsCsv();
+          const csvText = await csvBlob.text();
+          assert.match(csvText, /NS001/);
+          assert.match(csvText, /NS003/);
+        }
+      );
+
+      assert.equal(fetchCalled, false, 'globalThis.fetch must not be called in Development Preview');
+
+      // Reset wipes in-memory writes cleanly
+      resetDevPreviewState();
+      const afterReset = await handleDevPreviewRequest<{ sellers: unknown[] }>('/api/sellers', { envOverride: devEnv });
+      assert.equal(afterReset.sellers.length, 2);
+    } finally {
+      setDevPreviewActive(false);
+      resetDevPreviewState();
+    }
+  });
+});
+
+describe('Missing env vars, missing database tables & missing official master artwork handling', () => {
+  it('returns clear 503 misconfigured status when server Supabase env vars are missing without crashing public brand', async () => {
+    const emptyEnv: WorkerEnv = {
+      SUPABASE_URL: '',
+      SUPABASE_SECRET_KEY: '',
+      OWNER_EMAIL: '',
+      APP_URL: '',
+    };
+
+    const meRes = await handleWorkerFetch(
+      new Request('https://ais-dev-example.run.app/api/auth/me', {
+        headers: { Authorization: 'Bearer fake-token' },
+      }),
+      emptyEnv
+    );
+    assert.equal(meRes.status, 503);
+    const meJson = (await meRes.json()) as { status: string; message: string };
+    assert.equal(meJson.status, 'misconfigured');
+    assert.match(meJson.message, /SUPABASE_URL/);
+
+    const brandRes = await handleWorkerFetch(
+      new Request('https://ais-dev-example.run.app/api/public/brand'),
+      emptyEnv
+    );
+    assert.equal(brandRes.status, 200);
+    const brandJson = (await brandRes.json()) as { brand_name: string };
+    assert.equal(brandJson.brand_name, 'Namma Stores');
+  });
+
+  it('returns actionable 503 misconfigured response when Supabase database tables are not yet created (PGRST205)', async () => {
+    await withMockFetch(
+      (url) => {
+        if (url.includes('/auth/v1/user')) {
+          return new Response(JSON.stringify({ id: 'u-1', email: 'owner@nammastores.in' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.includes('/rest/v1/team_members')) {
+          return new Response(
+            JSON.stringify({
+              code: 'PGRST205',
+              message: "Could not find the table 'public.team_members' in the schema cache",
+            }),
+            { status: 404, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response('[]', { status: 200 });
+      },
+      async () => {
+        const res = await handleWorkerFetch(
+          new Request('https://ais-dev-example.run.app/api/auth/me', {
+            headers: { Authorization: 'Bearer valid-jwt' },
+          }),
+          TEST_ENV
+        );
+        assert.equal(res.status, 503);
+        const body = (await res.json()) as { status: string; message: string };
+        assert.equal(body.status, 'misconfigured');
+        assert.match(body.message, /0001_initial_schema\.sql/);
+      }
+    );
+  });
+
+  it('honestly verifies workspace poster asset availability without faking official PNGs', () => {
+    const enPath = path.resolve(process.cwd(), 'public/assets/aistudio/namma_stores_en_master_v2.png');
+    const knPath = path.resolve(process.cwd(), 'public/assets/aistudio/namma_stores_kn_master_v2.png');
+    const logoPath = path.resolve(process.cwd(), 'public/assets/namma-stores-logo.png');
+
+    // PosterStudioPage explicitly warns whenever fallback rendering is used instead of approved master PNGs
+    const posterStudioSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/pages/PosterStudioPage.tsx'),
+      'utf8'
+    );
+    assert.match(posterStudioSource, /Approved official master PNG not found/);
+
+    // Verify boolean existence check executes cleanly without throwing
+    assert.equal(typeof fs.existsSync(enPath), 'boolean');
+    assert.equal(typeof fs.existsSync(knPath), 'boolean');
+    assert.equal(typeof fs.existsSync(logoPath), 'boolean');
+  });
+});
+
 

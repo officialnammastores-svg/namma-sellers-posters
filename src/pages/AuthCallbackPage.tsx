@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { BrandLogo } from '../components/ui/BrandLogo';
 import { Button } from '../components/ui/Button';
 import { useAuth } from '../lib/auth';
+import { parseOAuthCallbackError } from '../lib/authDiagnostics';
 import { supabaseClient } from '../lib/supabase';
 
 export function AuthCallbackPage() {
@@ -19,18 +20,13 @@ export function AuthCallbackPage() {
         return;
       }
 
-      const params = new URLSearchParams(window.location.search);
-      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-      const oauthError =
-        params.get('error_description') ||
-        params.get('error') ||
-        hashParams.get('error_description') ||
-        hashParams.get('error');
+      const oauthError = parseOAuthCallbackError(window.location.search, window.location.hash);
       if (oauthError) {
         setError(oauthError);
         return;
       }
 
+      const params = new URLSearchParams(window.location.search);
       const code = params.get('code');
       if (code) {
         const { error: exchangeErr } = await supabaseClient.auth.exchangeCodeForSession(code);

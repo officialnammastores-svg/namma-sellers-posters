@@ -1,5 +1,6 @@
 import {
   Activity,
+  AlertTriangle,
   BarChart3,
   FileImage,
   LayoutDashboard,
@@ -27,7 +28,7 @@ interface NavItem {
 }
 
 export function AppShell() {
-  const { member, counts, can, isOwner, signOut } = useAuth();
+  const { member, counts, can, isOwner, isDevPreview, signOut, exitDevPreview } = useAuth();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [quickSearch, setQuickSearch] = useState('');
@@ -197,7 +198,30 @@ export function AppShell() {
 
       {/* Main Column */}
       <div className="flex min-h-screen flex-col lg:pl-60">
-        <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-4 border-b border-[#E5E0D5] bg-white/95 px-4 backdrop-blur-sm sm:px-6">
+        {isDevPreview && (
+          <div
+            role="status"
+            className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-2 border-b border-[#D99B26] bg-[#FEF3C7] px-4 py-2 text-xs font-semibold text-[#78350F] sm:px-6"
+          >
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-[#B45309]" />
+              <span>DEVELOPMENT PREVIEW — NOT AUTHENTICATED — CHANGES ARE NOT SAVED</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                exitDevPreview();
+                navigate('/login', { replace: true });
+              }}
+              className="rounded-md border border-[#B45309]/40 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#78350F] hover:bg-[#FFFBEB] transition-colors whitespace-nowrap"
+            >
+              Exit Preview
+            </button>
+          </div>
+        )}
+        <header
+          className={`sticky ${isDevPreview ? 'top-[37px]' : 'top-0'} z-20 flex h-16 items-center justify-between gap-4 border-b border-[#E5E0D5] bg-white/95 px-4 backdrop-blur-sm sm:px-6`}
+        >
           <div className="flex items-center gap-3 min-w-0 flex-1">
             <button
               type="button"

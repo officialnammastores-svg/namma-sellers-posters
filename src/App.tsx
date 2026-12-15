@@ -17,7 +17,7 @@ import { SettingsPage } from './pages/SettingsPage';
 import type { PermissionSet } from './types/domain';
 
 function ProtectedShell() {
-  const { status } = useAuth();
+  const { status, isDevPreview } = useAuth();
 
   if (status === 'loading') {
     return (
@@ -29,7 +29,7 @@ function ProtectedShell() {
     );
   }
 
-  if (status !== 'authenticated') {
+  if (status !== 'authenticated' && !(status === 'dev_preview' && isDevPreview)) {
     return <Navigate to="/login" replace />;
   }
 

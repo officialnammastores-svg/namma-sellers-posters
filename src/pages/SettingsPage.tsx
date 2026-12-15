@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../lib/auth';
 import { BrandTab } from './settings/BrandTab';
 import { CategoriesTab } from './settings/CategoriesTab';
@@ -11,6 +12,7 @@ type SettingsTabKey = 'team' | 'masters' | 'categories' | 'brand' | 'messaging' 
 
 export function SettingsPage() {
   const { isOwner, can } = useAuth();
+  const [searchParams] = useSearchParams();
 
   const allTabs: Array<{ key: SettingsTabKey; label: string; visible: boolean }> = [
     { key: 'team', label: 'Team', visible: isOwner || can('perm_manage_team') },
@@ -22,7 +24,12 @@ export function SettingsPage() {
   ];
   const tabs = allTabs.filter((t) => t.visible);
 
-  const [activeTab, setActiveTab] = useState<SettingsTabKey>(tabs[0]?.key || 'platform');
+  const requestedTab = searchParams.get('tab') as SettingsTabKey | null;
+  const initialTab =
+    (requestedTab && tabs.some((t) => t.key === requestedTab) ? requestedTab : tabs[0]?.key) ||
+    'platform';
+
+  const [activeTab, setActiveTab] = useState<SettingsTabKey>(initialTab);
 
   return (
     <div className="space-y-6">

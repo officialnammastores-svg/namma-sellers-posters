@@ -45,7 +45,7 @@ interface OverviewResponse {
 
 export function OverviewPage() {
   const navigate = useNavigate();
-  const { can } = useAuth();
+  const { can, isDevPreview } = useAuth();
   const [preset, setPreset] = useState<DatePreset>('30');
   const [customStart, setCustomStart] = useState('');
   const [customEnd, setCustomEnd] = useState('');
@@ -88,9 +88,16 @@ export function OverviewPage() {
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-[#17211C]">Overview</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-semibold tracking-tight text-[#17211C]">Overview</h1>
+            {isDevPreview && (
+              <StatusBadge label="Preview sample data (in-memory only)" tone="warning" />
+            )}
+          </div>
           <p className="mt-0.5 text-xs text-[#5B6862]">
-            Live seller QR performance, attribution counts, and operational activity.
+            {isDevPreview
+              ? 'Simulated seller QR metrics for UI preview only — not connected to live Supabase analytics.'
+              : 'Live seller QR performance, attribution counts, and operational activity.'}
           </p>
         </div>
 

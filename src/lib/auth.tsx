@@ -1,6 +1,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import type { PermissionSet, TeamMember } from '../types/domain';
 import { apiRequest } from './api';
+import { buildOAuthCallbackUrl } from './authDiagnostics';
+import {
+  createSimulatedPreviewOwner,
+  getDevPreviewCounts,
+  resetDevPreviewState,
+} from './devPreviewAdapter';
+import { canEnableDevPreview, isDevPreviewActive, setDevPreviewActive } from './devPreviewGuard';
 import { isSupabaseBrowserConfigured, supabaseClient } from './supabase';
 
 export type AuthStateKind =
@@ -8,6 +15,7 @@ export type AuthStateKind =
   | 'misconfigured'
   | 'unauthenticated'
   | 'authenticated'
+  | 'dev_preview'
   | 'unauthorized'
   | 'suspended';
 
@@ -25,10 +33,15 @@ interface AuthContextValue {
   counts: { sellers: number; active_qrs: number };
   resendConfigured: boolean;
   brand: BrandState;
+  isDevPreview: boolean;
+  devPreviewAvailable: boolean;
+  hasSupabaseSession: boolean;
   can: (perm: keyof PermissionSet) => boolean;
   isOwner: boolean;
   signInWithGoogle: () => Promise<void>;
   signOut: () => Promise<void>;
+  enterDevPreview: () => void;
+  exitDevPreview: () => void;
   refreshSession: () => Promise<void>;
   refreshBrand: () => Promise<void>;
 }
@@ -36,6 +49,7 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const devPreviewAvailable = canEnableDevPreview();
   const [status, setStatus] = useState<AuthStateKind>(
     isSupabaseBrowserConfigured ? 'loading' : 'misconfigured'
   );
@@ -48,6 +62,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
   const [counts, setCounts] = useState({ sellers: 0, active_qrs: 0 });
   const [resendConfigured, setResendConfigured] = useState(false);
+  const [hasSupabaseSession, setHasSupabaseSession] = useState(false);
   const [brand, setBrand] = useState<BrandState>({
     brandName: 'Namma Stores',
     lightLogoUrl: null,
@@ -67,12 +82,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         darkLogoUrl: res.dark_logo_url,
       });
     } catch {
-      // Keep defaults
+      // Keep defaults safely if public brand endpoint is unavailable
     }
   }, []);
 
   const verifyServerSession = useCallback(async () => {
+    if (isDevPreviewActive()) {
+      setCounts(getDevPreviewCounts());
+      setStatus('dev_preview');
+      return;
+    }
+
     if (!isSupabaseBrowserConfigured || !supabaseClient) {
+      setHasSupabaseSession(false);
       setStatus('misconfigured');
       setErrorMessage(
         'Supabase browser credentials (VITE_SUPABASE_URL, VITE_SUPABASE_PUBLISHABLE_KEY) are missing.'
@@ -82,6 +104,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const { data: sessionData } = await supabaseClient.auth.getSession();
     const accessToken = sessionData.session?.access_token;
+    setHasSupabaseSession(Boolean(accessToken));
 
     if (!accessToken) {
       setMember(null);
@@ -94,14 +117,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const res = await fetch('/api/auth/me', {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
-      const payload = (await res.json()) as {
-        status?: string;
-        member?: TeamMember;
-        counts?: { sellers: number; active_qrs: number };
-        resend_configured?: boolean;
-        email?: string;
-        message?: string;
-      };
+      const contentType = res.headers.get('content-type') || '';
+      const payload = contentType.includes('application/json')
+        ? ((await res.json()) as {
+            status?: string;
+            member?: TeamMember;
+            counts?: { sellers: number; active_qrs: number };
+            resend_configured?: boolean;
+            email?: string;
+            message?: string;
+            error?: string;
+          })
+        : {};
 
       if (res.ok && payload.status === 'authenticated' && payload.member) {
         setMember(payload.member);
@@ -113,10 +140,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      if (payload.status === 'misconfigured') {
+      if (payload.status === 'misconfigured' || res.status >= 500) {
         setMember(null);
         setStatus('misconfigured');
-        setErrorMessage(payload.message || 'Server Supabase configuration is incomplete.');
+        setErrorMessage(
+          payload.message ||
+            payload.error ||
+            'Server Supabase configuration or database schema is not ready yet.'
+        );
         return;
       }
 
@@ -151,7 +182,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     void verifyServerSession();
 
     const onRevoked = () => {
-      void verifyServerSession();
+      if (!isDevPreviewActive()) {
+        void verifyServerSession();
+      }
     };
     window.addEventListener('namma:auth-revoked', onRevoked);
 
@@ -159,6 +192,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return () => window.removeEventListener('namma:auth-revoked', onRevoked);
     }
     const { data: sub } = supabaseClient.auth.onAuthStateChange((_event, session) => {
+      setHasSupabaseSession(Boolean(session?.access_token));
+      if (isDevPreviewActive()) {
+        return;
+      }
       if (!session) {
         setMember(null);
         setStatus('unauthenticated');
@@ -179,7 +216,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setErrorMessage('Google OAuth cannot start because Supabase is not configured.');
       return;
     }
-    const redirectTo = `${window.location.origin}/auth/callback`;
+    setDevPreviewActive(false);
+    setErrorMessage(null);
+    const redirectTo = buildOAuthCallbackUrl(window.location.origin);
     const { error } = await supabaseClient.auth.signInWithOAuth({
       provider: 'google',
       options: {
@@ -192,15 +231,44 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const enterDevPreview = useCallback(() => {
+    if (!setDevPreviewActive(true)) {
+      return;
+    }
+    resetDevPreviewState();
+    setMember(createSimulatedPreviewOwner());
+    setCounts(getDevPreviewCounts());
+    setResendConfigured(false);
+    setDeniedEmail(null);
+    setErrorMessage(null);
+    setStatus('dev_preview');
+    void refreshBrand();
+  }, [refreshBrand]);
+
+  const exitDevPreview = useCallback(() => {
+    setDevPreviewActive(false);
+    resetDevPreviewState();
+    setMember(null);
+    setCounts({ sellers: 0, active_qrs: 0 });
+    setStatus(isSupabaseBrowserConfigured ? 'unauthenticated' : 'misconfigured');
+    void verifyServerSession();
+  }, [verifyServerSession]);
+
   const signOut = useCallback(async () => {
+    if (isDevPreviewActive()) {
+      exitDevPreview();
+      return;
+    }
+    setDevPreviewActive(false);
     if (supabaseClient) {
       await supabaseClient.auth.signOut();
     }
+    setHasSupabaseSession(false);
     setMember(null);
     setDeniedEmail(null);
     setErrorMessage(null);
     setStatus('unauthenticated');
-  }, []);
+  }, [exitDevPreview]);
 
   const can = useCallback(
     (perm: keyof PermissionSet): boolean => {
@@ -210,6 +278,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     },
     [member]
   );
+
+  const isDevPreview = status === 'dev_preview' && isDevPreviewActive();
 
   return (
     <AuthContext.Provider
@@ -221,10 +291,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         counts,
         resendConfigured,
         brand,
+        isDevPreview,
+        devPreviewAvailable,
+        hasSupabaseSession,
         can,
         isOwner: Boolean(member && member.status === 'active' && member.role === 'OWNER'),
         signInWithGoogle,
         signOut,
+        enterDevPreview,
+        exitDevPreview,
         refreshSession: verifyServerSession,
         refreshBrand,
       }}

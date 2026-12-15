@@ -59,45 +59,60 @@ export async function resolveAuthenticatedMember(
     user.user_metadata?.full_name || user.user_metadata?.name || verifiedEmail.split('@')[0];
 
   // Look up existing team member by auth_user_id or email
-  const { data: existingByAuth } = await supabaseRest<TeamMember[]>(
-    env,
-    `team_members?auth_user_id=eq.${encodeURIComponent(user.id)}&limit=1`
-  );
-  let member: TeamMember | null = existingByAuth?.[0] ?? null;
-
-  if (!member) {
-    const { data: existingByEmail } = await supabaseRest<TeamMember[]>(
+  let member: TeamMember | null = null;
+  try {
+    const { data: existingByAuth } = await supabaseRest<TeamMember[]>(
       env,
-      `team_members?email=eq.${encodeURIComponent(verifiedEmail)}&limit=1`
+      `team_members?auth_user_id=eq.${encodeURIComponent(user.id)}&limit=1`
     );
-    member = existingByEmail?.[0] ?? null;
-  }
+    member = existingByAuth?.[0] ?? null;
 
-  // First-time Owner bootstrap: ONLY when OWNER_EMAIL matches verified Google identity & no Owner exists
-  if (!member) {
-    const configuredOwnerEmail = env.OWNER_EMAIL?.trim().toLowerCase();
-    if (configuredOwnerEmail && configuredOwnerEmail === verifiedEmail) {
-      const { data: owners } = await supabaseRest<Array<{ id: string }>>(
+    if (!member) {
+      const { data: existingByEmail } = await supabaseRest<TeamMember[]>(
         env,
-        'team_members?role=eq.OWNER&select=id&limit=1'
+        `team_members?email=eq.${encodeURIComponent(verifiedEmail)}&limit=1`
       );
-      if (!owners || owners.length === 0) {
-        try {
-          member = await supabaseRpc<TeamMember>(env, 'bootstrap_owner', {
-            p_auth_user_id: user.id,
-            p_email: verifiedEmail,
-            p_full_name: displayName,
-          });
-        } catch {
-          // Concurrent bootstrap race — re-read
-          const { data: retry } = await supabaseRest<TeamMember[]>(
-            env,
-            `team_members?email=eq.${encodeURIComponent(verifiedEmail)}&limit=1`
-          );
-          member = retry?.[0] ?? null;
+      member = existingByEmail?.[0] ?? null;
+    }
+
+    // First-time Owner bootstrap: ONLY when OWNER_EMAIL matches verified Google identity & no Owner exists
+    if (!member) {
+      const configuredOwnerEmail = env.OWNER_EMAIL?.trim().toLowerCase();
+      if (configuredOwnerEmail && configuredOwnerEmail === verifiedEmail) {
+        const { data: owners } = await supabaseRest<Array<{ id: string }>>(
+          env,
+          'team_members?role=eq.OWNER&select=id&limit=1'
+        );
+        if (!owners || owners.length === 0) {
+          try {
+            member = await supabaseRpc<TeamMember>(env, 'bootstrap_owner', {
+              p_auth_user_id: user.id,
+              p_email: verifiedEmail,
+              p_full_name: displayName,
+            });
+          } catch {
+            // Concurrent bootstrap race — re-read
+            const { data: retry } = await supabaseRest<TeamMember[]>(
+              env,
+              `team_members?email=eq.${encodeURIComponent(verifiedEmail)}&limit=1`
+            );
+            member = retry?.[0] ?? null;
+          }
         }
       }
     }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    const isMissingTable =
+      /PGRST205|42P01|Could not find the table|relation .* does not exist/i.test(msg);
+    if (isMissingTable) {
+      return {
+        kind: 'misconfigured',
+        message:
+          'Supabase database tables are not initialized yet. Apply migrations 0001_initial_schema.sql, 0002_storage_buckets.sql, and 0003_seed_defaults.sql to project vqbmoshfwhkwbzkkxjkr.',
+      };
+    }
+    throw err;
   }
 
   if (!member) {

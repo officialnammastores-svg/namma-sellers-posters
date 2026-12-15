@@ -177,6 +177,14 @@ async function runLocalBuildSmoke(): Promise<void> {
             `Configured server secret value leaked into frontend bundle ${file}`
           );
         }
+        assert.ok(
+          !content.includes('rcxyqobpmsnjutmtzvmf') && !content.includes('klyycufrnmdjihvpexcv'),
+          `Legacy Supabase project reference found in frontend bundle ${file}`
+        );
+        assert.ok(
+          !content.includes('DEV:!0'),
+          `Frontend production bundle ${file} was compiled with DEV=true; production preview guard requires DEV=false`
+        );
       }
     }
   }

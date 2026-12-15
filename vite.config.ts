@@ -28,9 +28,12 @@ function localWorkerBridgePlugin(): Plugin {
 
         try {
           const mod = await server.ssrLoadModule('/worker/index.ts');
-          const host = req.headers.host || 'localhost:3000';
-          const proto = (req.headers['x-forwarded-proto'] as string) || 'http';
-          const fullUrl = `${proto}://${host}${req.url || '/'}`;
+          const forwardedHost = (req.headers['x-forwarded-host'] as string)?.split(',')[0]?.trim();
+          const host = forwardedHost || req.headers.host || 'localhost:3000';
+          const forwardedProto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0]?.trim();
+          const proto = forwardedProto || 'http';
+          const requestOrigin = `${proto}://${host}`;
+          const fullUrl = `${requestOrigin}${req.url || '/'}`;
 
           const headers = new Headers();
           for (const [k, v] of Object.entries(req.headers)) {
@@ -56,11 +59,17 @@ function localWorkerBridgePlugin(): Plugin {
             body: body ? new Uint8Array(body) : undefined,
           });
 
+          const envAppUrl = process.env.APP_URL?.trim() || '';
+          const envPointsToLocalhost = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(envAppUrl);
+          const incomingIsLocalhost = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host);
+          const effectiveAppUrl =
+            !envAppUrl || (envPointsToLocalhost && !incomingIsLocalhost) ? requestOrigin : envAppUrl;
+
           const workerEnv = {
             SUPABASE_URL: process.env.SUPABASE_URL,
             SUPABASE_SECRET_KEY: process.env.SUPABASE_SECRET_KEY,
             OWNER_EMAIL: process.env.OWNER_EMAIL,
-            APP_URL: process.env.APP_URL || `${proto}://${host}`,
+            APP_URL: effectiveAppUrl,
             RESEND_API_KEY: process.env.RESEND_API_KEY,
             RESEND_WEBHOOK_SECRET: process.env.RESEND_WEBHOOK_SECRET,
             RESEND_FROM_EMAIL: process.env.RESEND_FROM_EMAIL,
@@ -87,8 +96,11 @@ function localWorkerBridgePlugin(): Plugin {
   };
 }
 
-export default defineConfig(() => {
+export default defineConfig(({ command }) => {
   return {
+    define: {
+      __NAMMA_VITE_SERVE__: JSON.stringify(command === 'serve'),
+    },
     plugins: [
       react(),
       tailwindcss(),
